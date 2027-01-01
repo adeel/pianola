@@ -13,6 +13,8 @@ Advice for the agent that writes. What is allowed is in `LANGUAGE.md` and `packa
 - What is new, and the statements it cites. Do not rebuild the literature.
 - Ask of every line: does it change what an LLM that reads it would do? If not, leave it out.
 - The reader is another LLM, and a strong mathematician. Write the steps that carry the argument; a small general fact is a sentence after `:by`, not a theorem.
+- A step is where a strong mathematician would pause: an idea, a choice, a construction, a use of a hypothesis that one could miss. Elementary set theory and arithmetic, and the scaffold of an induction, are not steps.
+- Objects that several steps share are fixed once, by `:given`.
 - A sentence that hides an idea is a missing step. A part of a proof that has its own assumptions, such as the local case, is a theorem of its own.
 - Take the generality in which the proof works.
 - No status, motivation, explanation or history in the `.math` files, and no prose joining one form to the next.

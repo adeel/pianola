@@ -9,7 +9,7 @@ The keys are doi:, arxiv:, zbl: or url: with the value in the source, or "not-pu
 import os, re, sys, pathlib, subprocess, functools, hashlib
 from collections import defaultdict, Counter
 LIB = os.environ.get('PIANOLA_LIBRARY'); LIB = pathlib.Path(LIB).expanduser() if LIB else None
-VERSION = '0.10'
+VERSION = '0.11'
 IDS = ('doi', 'arxiv', 'zbl', 'url')
 for o in (sys.stdout, sys.stderr): o.reconfigure(encoding='utf-8')
 GONE = {'cite': 'a quote, and a thm whose proof is the translation', 'prop': 'property', 'notation': 'a def', 'object': 'a def', 'example': 'a thm'}
@@ -354,11 +354,20 @@ def examine(todo, absent=lambda name: True):
                     if show(c) in answers: n['answered'] += 1
                     elif s in facts: n['matched'] += 1; used.add(s)
                     else: E(x, f'{t.name}: nothing gives {s}')
+            outer, fixed, given = None, [], []                          # names before the first :given, its bindings and its conditions
             for s in d.keys['proof']:
                 if not seq(s, '[') or not s: E(s, 'a step is a vector [name claim :by premise …]'); continue
+                if key(s[0]) and s[0] == 'given':
+                    if len(s) not in (2, 4) or len(s) == 4 and not (key(s[2]) and s[2] == 'needs' and seq(s[3], '[')): E(s, 'write [:given [name sort …] :needs [condition …]]'); continue
+                    if s is d.keys['proof'][-1]: E(s, f'{nm}: the last step, and no other, is [:claim :by …]')
+                    outer = names if outer is None else outer; names = bind(s[1], names)
+                    fixed += [show(like(p, s[1])) for p in pairs(s[1])] if seq(s[1], '[') else []
+                    for c in [c for y in s[3] for c in parts(y)] if len(s) == 4 else []: expr(c, names); given.append(show(c)); stated.append(c)
+                    continue
                 n['steps'] += 1; last = key(s[0]) and s[0] == 'claim'
                 if not last and not sym(s[0]): E(s, 'a step begins with its name, or with :claim'); continue
                 if last != (s is d.keys['proof'][-1]): E(s, f'{nm}: the last step, and no other, is [:claim :by …]')
+                if last and outer is not None: names, fixed, given = outer, [], []
                 i, claim, fields = 1, None, []
                 if len(s) > 1 and not (key(s[1]) and s[1] in STEP): claim = s[1]; i = 2
                 for y in s[i:]:
@@ -383,7 +392,7 @@ def examine(todo, absent=lambda name: True):
                 if claim is not None: expr(claim, here)
                 elif not last: E(s, f'step {s[0]} claims nothing')
                 if last and claim is not None: E(s, 'the last step is [:claim :by …]: the claim is stated above')
-                mine = [show(c) for c in conds]; facts = own | set(mine)
+                where = fixed + where; mine = given + [show(c) for c in conds]; facts = own | set(mine)
                 for w, c, got in done:
                     if set(w) <= set(where) and set(c) <= set(mine): facts |= set(got)
                 if not by and not any(a == 'gap' for a, _ in fields): E(s, f'step {show(s[0])} has no premise')

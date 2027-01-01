@@ -17,7 +17,7 @@ Also LICENSE, for a public package. Nothing else lies in the folder: working not
 ## package.math
 
     (defpackage someone/finite-domains "1.0.0"
-      :language "0.10"
+      :language "0.11"
       :source "github.com/someone/finite-domains"
       :dependencies [[someone/finite-sets "1.2.0" "github.com/someone/finite-sets"]])
 

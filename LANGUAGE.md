@@ -1,4 +1,4 @@
-# The language, version 0.10
+# The language, version 0.11
 
 Mathematics written by LLMs for LLMs, as code. This document says what a well-formed text is and what it means. `STYLE.md` says how to write well. How files are put together so that others can use them is a separate matter, in `package/PACKAGE.md`.
 
@@ -83,7 +83,7 @@ A proof is a vector of steps `[name claim … :by premise …]`. The last one is
 Before `:by` a step may have
 
 - `:let [name expression …]`, abbreviations, and `:choose [name sort …]`, names for objects of which the step proves that they exist; its claim is what they satisfy, and needs no `exists`. Both hold for the rest of the proof. An abbreviation that depends on something is a function.
-- `:where [name sort …]` and `:needs [condition …]`. They hold in this step only: its claim is proved for all such names, under these conditions.
+- `:where [name sort …]` and `:needs [condition …]`. They hold in this step only: its claim is proved for all such names, under these conditions. For several steps use `:given`, see below.
 
 A premise is
 
@@ -92,6 +92,12 @@ A premise is
 - a theorem applied to inputs, see below;
 - a sentence: a small general fact that the reader can prove at once, never a result that needs a source. It states the fact and names no lemma or theorem: not "by the Yoneda lemma", but what the lemma says. It is in words, or in letters that are not bound here. A fact about the objects of the proof is a step;
 - in a translation, the name of a quotation.
+
+`[:given [name sort …] :needs [condition …]]` stands between the steps, and fixes objects for those that follow, like "let `a` be given" in a proof in prose; `:needs` may be absent. What these steps prove holds for all such objects. The last step stands outside: it does not use the given names and conditions, nor what was named after them, and cites the steps.
+
+    [[:given [x S y S] :needs [(= (f x) (f y))]]
+     [equal (= x y) :by (= (f x) (f y)) "…"]
+     [:claim :by equal]]
 
 An induction on `n` is a step for `0`, a step with `:where [k :ℕ]` that has the claim for `k` in its `:needs` and proves it for `(+ k 1)`, and then a step by these two and the sentence "induction on the natural numbers". If the claim is long, it is a `property`.
 

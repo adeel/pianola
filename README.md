@@ -106,7 +106,7 @@ Adeel Khan had the idea, set the requirements and made the design decisions. He 
 
 ## Files and checkers
 
-- [LANGUAGE.md](LANGUAGE.md): the grammar, version 0.10. [STYLE.md](STYLE.md): how to write well.
+- [LANGUAGE.md](LANGUAGE.md): the grammar, version 0.11. [STYLE.md](STYLE.md): how to write well.
 - [package/PACKAGE.md](package/PACKAGE.md): how files make a package, and what must be verified before it is published.
 - [example/](example): the small package that the theorem above comes from.
 
