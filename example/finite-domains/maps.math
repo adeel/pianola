@@ -1,0 +1,21 @@
+(ns finite-domains.maps
+  "self-maps of finite sets")
+
+(thm injective-surjective
+  :where [S :set
+          f (:map S S)]
+  :needs [(:finite? S) (:injective? f)]
+  :claim (= (:image f) S)
+  :proof
+  [[same-size (= (:cardinality (:image f)) (:cardinality S))
+    :by (:injective? f) "an injective map is a bijection onto its image"]
+   [:claim :by same-size (:finite? S) "a subset of a finite set with as many elements as the set is the whole set"]])
+
+(counterexample successor
+  :to injective-surjective
+  :without [(:finite? S)]
+  :claim (exists [f (:map :ℕ :ℕ)] (and (:injective? f) (not (= (:image f) :ℕ))))
+  :proof
+  [[injective (:injective? next) :let [next (fn [n :ℕ] (+ n 1))] :by "addition of natural numbers is cancellative"]
+   [misses-zero (not (:in? 0 (:image next))) :by "the sum of a natural number and 1 is not 0"]
+   [:claim :by injective misses-zero]])

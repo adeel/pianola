@@ -1,0 +1,44 @@
+(ns finite-domains.main
+  "finite integral domains are fields"
+  (:require [finite-domains.maps :as maps]))
+
+(thm finite-domain-field
+  :where [R :commutative-ring]
+  :needs [(:finite? R) (:domain? R)]
+  :claim (:field? R)
+  :proof
+  [[cancellation (:injective? (times a))
+    :let [times (fn [a R] (fn [x R] (* a x)))]
+    :where [a R] :needs [(not (= a 0))]
+    :by (:domain? R) "an additive map with zero kernel is injective"]
+   [surjective (= (:image (times a)) R)
+    :where [a R] :needs [(not (= a 0))]
+    :by (maps/injective-surjective {S R, f (times a)})]
+   [inverse (exists [b R] (= (* a b) 1))
+    :where [a R] :needs [(not (= a 0))]
+    :by surjective]
+   [:claim :by inverse (:domain? R)]])
+
+(counterexample integers
+  :to finite-domain-field
+  :without [(:finite? R)]
+  :claim (and (:domain? :ℤ) (not (:field? :ℤ)))
+  :proof
+  [[:claim :by "no integer is an inverse of 2"]])
+
+(counterexample integers-mod-4
+  :to finite-domain-field
+  :without [(:domain? R)]
+  :claim (and (:finite? (:integers-modulo 4)) (not (:field? (:integers-modulo 4))))
+  :proof
+  [[:claim :by "2 is not 0 modulo 4, and 2 · 2 is, so 2 is not invertible"]])
+
+(thm prime-maximal
+  :where [A :commutative-ring
+          P (:ideal-of A)]
+  :needs [(:prime? P) (:finite? (:quotient A P))]
+  :claim (:maximal? P)
+  :proof
+  [[domain (:domain? (:quotient A P)) :by (:prime? P) "the quotient by a prime ideal is a domain"]
+   [quotient-field (:field? (:quotient A P)) :by (finite-domain-field {R (:quotient A P)})]
+   [:claim :by quotient-field "an ideal is maximal if the quotient by it is a field"]])

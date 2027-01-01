@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""check [--words] FILE …: check files of the language. It checks form, not mathematics.
+Errors are breaches of LANGUAGE.md (exit 1); warnings are points to look at, or things it could not look up.
+--words also lists every ordinary word with the number of its uses, for a referee.
+To look up the numbers of cited results, put PDFs in a folder, name the folder in PIANOLA_LIBRARY, and list them in its file index.math:
+    {"doi:10.1000/182" "a/paper.pdf"
+     "arxiv:2101.00001v2" ["b/scan.pdf" :scanned]}
+The keys are doi:, arxiv:, zbl: or url: with the value in the source, or "not-public:title, date". Scanned files are not searched."""
+import os, re, sys, pathlib, subprocess, functools, hashlib
+from collections import defaultdict, Counter
+LIB = os.environ.get('PIANOLA_LIBRARY'); LIB = pathlib.Path(LIB).expanduser() if LIB else None
+VERSION = '0.10'
+IDS = ('doi', 'arxiv', 'zbl', 'url')
+for o in (sys.stdout, sys.stderr): o.reconfigure(encoding='utf-8')
+GONE = {'cite': 'a quote, and a thm whose proof is the translation', 'prop': 'property', 'notation': 'a def', 'object': 'a def', 'example': 'a thm'}
+FIELDS = {'source': 'author title year in doi arxiv zbl url archived sha256 read not-public repository commit', 'quote': 'page setting text',
+          'def': 'where needs type return by', 'property': 'where needs means by', 'thm': 'where needs claim proof',
+          'counterexample': 'to without where needs claim proof', 'open': 'where needs ask'}
+STEP = {'where', 'needs', 'let', 'choose', 'by', 'gap'}
+OPS = {'and', 'or', 'not', '=>', 'iff', '=', '<', '<=', '+', '-', '*'}; BIND = {'for-all', 'exists', 'fn'}; NATIVE = OPS | BIND
+WORDS = {'Thm': 'Theorem|Thm|Théorème|Theoreme|Satz', 'Prop': 'Proposition|Prop|Satz', 'Lem': 'Lemma|Lem|Lemme', 'Cor': 'Corollary|Cor|Corollaire|Korollar',
+         'Def': 'Definition|Def|Définition', 'Rem': 'Remark|Rem|Remarque', 'Ex': 'Example|Ex|Exemple', 'Constr': 'Construction|Constr'}
+NUM = r'(?:[A-Z]|(?:[A-Z]\.|[IVX]+\.)?\d+(?:\.\d+)*)'
+LOC = re.compile(rf'(?:({"|".join(WORDS)})\. ({NUM})(?:\.?\([0-9a-z]+\))?|Tag [0-9A-Z]{{4}}|(Lean) [^\W\d][\w\x27]*(?:\.[^\W\d][\w\x27]*)*)$')
+LIT = re.compile(r"\b(?i:theorem|théorème)\b|\b[A-Z][a-zé]+(?:[–-][A-Z][a-zé]+)*(?:['’]s?)? (?:lemma|criterion|formula|vanishing|factorization|duality)\b|\([A-Z][a-zé]{3,}\)|\[[A-Z]\w*, ")
+
+class Sym(str): pass
+class Key(str): pass
+class Str(str): pass
+class Seq(list): pass
+def at(x, n): x.line = n; return x
+def read(src):
+    """the forms of a file: a reader for the part of Clojure data that is used"""
+    toks, n = [], 1
+    for m in re.finditer(r'\s+|,|;[^\n]*|"(?:[^"\\]|\\.)*"|[()\[\]{}]|[^\s,;"()\[\]{}]+|"', src):
+        t = m[0]
+        if t == '"': raise SyntaxError(f'{n}: string without an end')
+        if not re.match(r'[\s,;]', t): toks.append((t, n))
+        n += t.count('\n')
+    i = 0
+    def form():
+        nonlocal i
+        t, l = toks[i]; i += 1
+        if t in '([{':
+            end = {'(': ')', '[': ']', '{': '}'}[t]; s = at(Seq(), l); s.kind = t
+            while True:
+                if i >= len(toks): raise SyntaxError(f'{l}: {t} without {end}')
+                if toks[i][0] in ')]}':
+                    if toks[i][0] != end: raise SyntaxError(f'{toks[i][1]}: {toks[i][0]} closes the {t} of line {l}')
+                    i += 1; break
+                s.append(form())
+            if t == '{' and len(s) % 2: raise SyntaxError(f'{l}: map with an odd number of entries')
+            if t == '{':
+                seen = set()
+                for a in s[::2]:
+                    if isinstance(a, Seq): continue
+                    if (type(a), str(a)) in seen: raise SyntaxError(f'{a.line}: {":" if isinstance(a, Key) else ""}{a} twice in one map')
+                    seen.add((type(a), str(a)))
+            return s
+        if t in ')]}': raise SyntaxError(f'{l}: {t} closes nothing')
+        if t[0] == '"': return at(Str(t[1:-1]), l)
+        return at(Key(t[1:]) if t[0] == ':' else Sym(t), l)
+    out = []
+    while i < len(toks): out.append(form())
+    return out
+def pairs(m): return list(zip(m[::2], m[1::2]))
+
+@functools.lru_cache(None)
+def index():
+    p = LIB / 'index.math' if LIB else None
+    if not p or not p.is_file(): return {}
+    try: x = read(p.read_text(encoding='utf-8'))
+    except SyntaxError as e: sys.exit(f'{p}:{e}')
+    if len(x) != 1 or not isinstance(x[0], Seq) or x[0].kind != '{' or not all(isinstance(b, Str) or isinstance(b, Seq) and b and isinstance(b[0], Str) for _, b in pairs(x[0])): sys.exit(f'{p}: should be one map {{"doi:…" "file.pdf" …}}')
+    return {str(a): (str(b), False) if isinstance(b, Str) else (str(b[0]), 'scanned' in b[1:]) for a, b in pairs(x[0])}
+def pdf(keys):
+    """(file, whether scanned) of a source, from the index of the library, or None"""
+    if 'not-public' in keys: return index().get(f'not-public:{keys.get("title")}, {keys["not-public"]}')
+    for a in [str(keys['read'])] if 'read' in keys else IDS:
+        if a in keys and f'{a}:{keys[a]}' in index(): return index()[f'{a}:{keys[a]}']
+@functools.lru_cache(None)
+def text(path):
+    p = LIB / path
+    if not p.exists(): return None
+    try: t = subprocess.run(['pdftotext', '-layout', str(p), '-'], capture_output=True, encoding='utf-8', errors='replace', timeout=120).stdout
+    except FileNotFoundError: sys.exit('looking up numbers needs pdftotext, from poppler')
+    return re.sub(r'\s+', ' ', t)
+
+def seq(x, k='('): return isinstance(x, Seq) and x.kind == k
+def sym(x): return type(x) is Sym
+def key(x): return type(x) is Key
+def show(x):
+    """an expression as text; two expressions are the same if their texts are"""
+    if isinstance(x, Seq):
+        a = [show(y) for y in x]
+        if x.kind == '{': a = [b for p in sorted(zip(a[::2], a[1::2])) for b in p]
+        return x.kind + ' '.join(a) + {'(': ')', '[': ']', '{': '}'}[x.kind]
+    return f':{x}' if key(x) else f'"{x}"' if isinstance(x, Str) else str(x)
+def like(xs, x): s = at(Seq(xs), x.line); s.kind = x.kind; return s
+def parts(x):
+    """a condition, split at a top-level and"""
+    return [c for y in x[1:] for c in parts(y)] if seq(x) and x and sym(x[0]) and x[0] == 'and' else [x]
+def binder(x): return seq(x) and len(x) == 3 and sym(x[0]) and x[0] in BIND and seq(x[1], '[')
+def free(x):
+    if sym(x): return {str(x)}
+    if binder(x):
+        out, names = free(x[2]), set()
+        for n, s in pairs(x[1]): out |= free(s) - names; names.add(str(n))
+        return out - names
+    return {n for y in x for n in free(y)} if isinstance(x, Seq) else set()
+def put(x, env):
+    """x with the names in env replaced; a function that is written out and applied gives its value"""
+    if sym(x): return env.get(str(x), x)
+    if not isinstance(x, Seq): return x
+    if binder(x):
+        e, b = dict(env), []
+        for n, s in pairs(x[1]):
+            b += [n, put(s, e)]; e.pop(str(n), None)
+            if any(str(n) in free(v) for k, v in e.items() if k in free(x)): raise ValueError(f'the bound name {n} also occurs in an input; rename one of them')
+        return like([x[0], like(b, x[1]), put(x[2], e)], x)
+    y = like([put(a, env) for a in x], x)
+    if seq(y) and y and binder(y[0]) and y[0][0] == 'fn' and len(y[0][1]) == 2 * (len(y) - 1):
+        return put(y[0][2], {str(n): v for (n, _), v in zip(pairs(y[0][1]), y[1:])})
+    return y
+
+class Decl:
+    def __init__(d, kind, name, form, args, keys, file, ns):
+        d.kind, d.name, d.form, d.line, d.args, d.keys, d.file, d.ns = kind, name, form, form.line, args, keys, file, ns
+        v = lambda a: keys[a] if seq(keys.get(a), '[') else []
+        d.needs = [c for y in v('needs') for c in parts(y)]
+        d.inputs = [str(n) for n in v('where')[::2]]
+
+def source(d, E, W, quotes):
+    keys, nm = d.keys, f'source {d.name}'
+    for x in ('author', 'title'):
+        if not keys.get(x): E(d, f'{nm} has no :{x}')
+    for x in IDS + ('archived', 'sha256', 'not-public', 'repository', 'commit'):
+        if x in keys and not (isinstance(keys[x], Str) and keys[x]): E(d, f'{nm}: :{x} is a string, and not empty')
+    has = [x for x in IDS if x in keys]
+    if not has and 'not-public' not in keys and 'repository' not in keys: E(d, f'{nm}: how is it found? Give :doi, :arxiv, :zbl, :url, or :not-public "date"')
+    if 'arxiv' in keys and not re.fullmatch(r'(\d{4}\.\d{4,5}|[a-z-]+(\.[A-Z]{2})?/\d{7})v\d+', str(keys['arxiv'])): E(d, f'{nm}: :arxiv is a number with its version, 2101.00001v2')
+    if 'doi' in keys and not re.fullmatch(r'10\.\d{4,}(\.\d+)*/\S+', str(keys['doi'])): E(d, f'{nm}: :doi begins with 10., without an address before it')
+    if 'not-public' in keys and not re.fullmatch(r'\d{4}-\d\d-\d\d', str(keys['not-public'])): E(d, f'{nm}: :not-public is the date of the version, 2027-01-01')
+    if 'read' in keys and not (key(keys['read']) and keys['read'] in has): E(d, f'{nm}: :read is one of ' + ', '.join(f':{x}' for x in has))
+    elif 'arxiv' in keys and ('doi' in keys or 'zbl' in keys) and 'read' not in keys: E(d, f'{nm}: numbers of which version? Give :read :arxiv, or :read with the published one')
+    if 'sha256' in keys and not re.fullmatch(r'[0-9a-f]{64}', str(keys['sha256'])): E(d, f'{nm}: :sha256 has 64 digits')
+    tags = [str(q.args[-1]) for q in quotes if q.args and str(q.args[0]) == d.name]
+    if (has == ['url'] or 'not-public' in keys) and 'sha256' not in keys and not (tags and all(t.startswith('Tag ') for t in tags)): W(d, f'{nm}: may disappear; give the :sha256 of the file that was read')
+    p = pdf(keys) if LIB else None
+    if p and 'sha256' in keys and (LIB / p[0]).is_file() and hashlib.sha256((LIB / p[0]).read_bytes()).hexdigest() != keys['sha256']: E(d, f'{nm}: {p[0]} is another file than the one with this :sha256')
+    if 'repository' in keys or 'commit' in keys:
+        if 'repository' not in keys or not re.fullmatch(r'[0-9a-f]{40}', str(keys.get('commit', ''))): E(d, f'{nm}: a formal source has a :repository and a :commit of 40 digits')
+    elif LIB and not p: W(d, f'{nm}: not in index.math of the library, numbers not looked up')
+    elif p and not p[1] and text(p[0]) is None: W(d, f'{nm}: {p[0]} is not in the library, numbers not looked up')
+
+def quote(d, E, W, src):
+    for x in ('page', 'text'):
+        if not d.keys.get(x) and not (x == 'page' and d.args and str(d.args[-1]).startswith('Tag ')): E(d, f'quote {d.name} has no :{x}')
+    if not seq(d.args, '[') or len(d.args) != 2 or not isinstance(d.args[1], Str) or not re.search(r'\d|^Lean ', d.args[1]): return E(d, f'quote {d.name}: where is it? Write [Source "Thm. number"]')
+    s = src.get(str(d.args[0]))
+    if not s: return E(d, f'quote {d.name}: the source {d.args[0]} is not declared before it')
+    if d.args[1].startswith('Lean ') != ('commit' in s.keys): E(d, f'quote {d.name}: "Lean name" goes with a source that has a :commit, and only with one')
+    p = pdf(s.keys) if LIB else None
+    for g in map(LOC.match, re.split(r', (?=[A-Z])', d.args[1])) if p else []:
+        if not g or not g[1]: continue
+        if p[1]: W(d, f'{d.args[0]} {g[0]}: scanned source, number not looked up'); continue
+        t, q = text(p[0]), re.escape(g[2])
+        if t is not None and not re.search(rf'(?i:\b(?:{WORDS[g[1]]}))\.? ?\(?{q}(?![\d]|\.\d)|(?<![\d.]){q}\.?\)? ?(?i:{WORDS[g[1]]})\b', t): E(d, f'{d.args[0]} {g[0]}: not found in {p[0]}')
+
+def examine(todo, absent=lambda name: True):
+    """todo: (path, label, whether only to be read and not checked, expected namespace or None) for each file.
+    absent(name): whether a required file that is not in todo is let pass with a warning."""
+    errs, warns, files, n = set(), set(), {}, Counter()
+    use, conv, gaps, cited = defaultdict(list), {}, [], set()
+    foreign = {rel for _, rel, x, _ in todo if x}
+    for p, rel, _, want in todo:
+        E = lambda x, t: errs.add((rel, getattr(x, 'line', x), t))
+        decl, req, ns = {}, [], None
+        try: forms = read(p.read_text(encoding='utf-8'))
+        except SyntaxError as e: l, _, t = str(e).partition(': '); E(int(l), t); forms = []
+        for x in forms:
+            if not seq(x) or not x or not sym(x[0]): E(x, 'not a form (kind name …)'); continue
+            k = str(x[0])
+            if k == 'ns':
+                if len(x) < 2 or not sym(x[1]): E(x, 'ns without a name'); continue
+                ns = str(x[1])
+                for y in x[2:]:
+                    if isinstance(y, Str): continue
+                    if not seq(y) or not y or not (key(y[0]) and y[0] == 'require'): E(y, 'after the name of the file come a string and (:require …)'); continue
+                    for r in y[1:]:
+                        if not seq(r, '[') or not r or not sym(r[0]) or len(r) % 2 == 0: E(r, 'write (:require [name :as short])'); continue
+                        for a in r[1::2]:
+                            if not (key(a) and a in ('as', 'refer')): E(r, f'{r[0]}: only :as and :refer, not {show(a)}')
+                        req.append((r, str(r[0]), {str(a): b for a, b in pairs(r[1:])}))
+                continue
+            if k == 'conventions':
+                if len(x) != 2 or not seq(x[1], '{') or not all(key(a) and isinstance(b, Str) for a, b in pairs(x[1])): E(x, 'write (conventions {:word "what it means"})'); continue
+                for a, _ in pairs(x[1]):
+                    if str(a) in conv: E(a, f':{a}: a second convention')
+                    conv[str(a)] = (rel, a.line)
+                continue
+            if k not in FIELDS: E(x, f'"{k}" is not a kind of declaration' + (f'; write {GONE[k]}' if k in GONE else '')); continue
+            if len(x) < 2 or not sym(x[1]): E(x, f'{k} without a name'); continue
+            i, args = 2, None
+            if len(x) > 2 and seq(x[2], '['): i, args = 3, x[2]
+            rest = x[i:]
+            if len(rest) % 2 or not all(key(a) for a in rest[::2]): E(x, f'{k} {x[1]}: after the name come pairs  :field value'); continue
+            keys = {str(a): b for a, b in pairs(rest)}
+            for a in rest[::2]:
+                if a not in FIELDS[k].split(): E(a, f'{k} has no field :{a}')
+            if len(keys) < len(rest) // 2: E(x, f'{k} {x[1]}: a field twice')
+            if k not in ('def', 'property', 'quote') and args is not None: E(x, f'{k} {x[1]}: its inputs are in :where')
+            if str(x[1]) in decl: E(x, f'{x[1]} is declared twice')
+            for a in ('where', 'needs', 'without', 'proof'):
+                if a in keys and not seq(keys[a], '['): E(x, f'{k} {x[1]}: :{a} is a vector')
+            decl[str(x[1])] = Decl(k, str(x[1]), x, args, keys, rel, want or ns or rel)
+        if not ns or want and ns != want: E(1, f'the file should begin (ns {want or "name"} …)')
+        want = want or ns or rel
+        if want in files: E(1, f'two files {want}')
+        files[want] = (rel, decl, req)
+    missing = {}
+    for m, (rel, decl, req) in files.items():
+        if rel in foreign: continue
+        E = lambda x, t: errs.add((rel, getattr(x, 'line', x), t))
+        W = lambda x, t: warns.add((rel, getattr(x, 'line', x), t))
+        known, alias, lost = {}, {}, set()
+        for r, t, o in req:
+            if t not in files:
+                if absent(t): lost |= {str(o.get('as', ''))} | {str(y) for y in o.get('refer', [])}; missing.setdefault(m, set()).add(t)
+                else: E(r, f'no file for {t}')
+                continue
+            if 'as' in o: alias[str(o['as'])] = files[t][1]
+            for y in o.get('refer', []):
+                if str(y) in files[t][1]: known[str(y)] = files[t][1][str(y)]
+                else: E(y, f'{y} is not declared in {t}')
+        translates = m.split('.')[-1] == 'translations'
+        met = []                                                        # definitions used in the present statement
+        def find(x):
+            a, _, b = str(x).partition('/')
+            return known.get(str(x)) or (alias[a].get(b) if b and a in alias else None)
+        def gone(x): return str(x) in lost or str(x).partition('/')[0] in lost
+        def expr(x, names):
+            if isinstance(x, Str): return E(x, f'a sentence inside an expression: "{x}"')
+            if key(x): use[str(x)].append((0, rel, x.line)); return
+            if sym(x):
+                if str(x) in names or re.fullmatch(r'\d+', x) or gone(x): return
+                d = find(x)
+                if d and d.kind == 'def' and not d.args: return
+                return E(x, f'{x} is ' + (f'a {d.kind}, and stands here without inputs' if d else 'neither defined, cited nor bound'))
+            if x.kind != '(' or not x: return E(x, f'{show(x)}: not an expression')
+            h = x[0]
+            if key(h):
+                use[str(h)].append((sum(not seq(a, '{') for a in x[1:]), rel, x.line))
+                for a in x[1:]:
+                    for r, v in pairs(a) if seq(a, '{') else [(None, a)]:
+                        if r is not None and not key(r): E(r, f'{show(r)}: a role is a keyword')
+                        expr(v, names)
+                return
+            if not sym(h): return E(x, f'{show(h)} cannot stand first')
+            if h in BIND:
+                if not binder(x): return E(x, f'write ({h} [name sort …] …)')
+                return expr(x[2], bind(x[1], names, True))
+            for a in x[1:]: expr(a, names)
+            if h in OPS or str(h) in names or gone(h): return
+            d = find(h)
+            if not d: return E(h, f'{h} is neither defined, cited nor bound')
+            if d.kind not in ('def', 'property'): return E(h, f'{h} is a {d.kind}, not an object')
+            if len(d.args or []) != len(x) - 1: return E(h, f'{h} takes {len(d.args or [])} inputs, not {len(x) - 1}')
+            met.append((d, x))
+        def bind(b, names, again=False):
+            names = set(names)
+            if not seq(b, '[') or len(b) % 2: E(b, 'bindings are [name sort …]'); return names
+            for a, s in pairs(b):
+                if not sym(a): E(a, f'{show(a)} is not a name'); continue
+                expr(s, names)
+                if str(a) in NATIVE or find(a) or str(a) in names and not again: E(a, f'{a} already has a meaning here')
+                names.add(str(a))
+            return names
+        def quotation(x):
+            d = find(x) if sym(x) else None
+            if not d or d.kind != 'quote': return False
+            if not translates and d.ns != m: E(x, f'{x}: only translations cite quotations')
+            cited.add((d.ns, d.name)); return True
+        for d in decl.values():
+            k, nm = d.kind, f'{d.kind} {d.name}'; met.clear()
+            if k == 'source': source(d, E, W, [q for q in decl.values() if q.kind == 'quote']); known[d.name] = d; continue
+            if k == 'quote': quote(d, E, W, known); known[d.name] = d; continue
+            names = bind(d.keys['where'], set()) if seq(d.keys.get('where'), '[') else set()
+            for a in d.args or []:
+                if str(a) not in names: E(d, f'{nm}: what is {show(a)}? Give its sort in :where')
+            for c in d.needs: expr(c, names)
+            if k in ('def', 'property'):
+                for a in ('type', 'means'):
+                    if a in d.keys: expr(d.keys[a], names)
+                for a in ('type', 'return') if k == 'def' else ('means',):
+                    if a not in d.keys: E(d, f'{nm} has no :{a}')
+                by = d.keys.get('by')
+                for q in [] if by is None else by if seq(by, '[') else [by]:
+                    if not quotation(q) and not gone(q): E(d, f'{nm}: {show(q)} is not a quotation')
+                if isinstance(d.keys.get('return'), Str):
+                    n['worded'] += 1
+                    if by is None: E(d, f'{nm}: defined by a sentence, without a quotation')
+                elif 'return' in d.keys: expr(d.keys['return'], names)
+                known[d.name] = d; continue
+            if k == 'open':
+                if 'ask' in d.keys: expr(d.keys['ask'], names)
+                else: E(d, f'{nm} has no :ask')
+                known[d.name] = d; continue
+            if k == 'counterexample':
+                t = find(d.keys.get('to', ''))
+                if not t and not gone(d.keys.get('to', '')) or t and t.kind != 'thm': E(d, f'{nm}: :to a theorem')
+                if not seq(d.keys.get('without'), '[') or not d.keys['without']: E(d, f'{nm}: :without [condition]')
+                for c in d.keys.get('without', []) if t else []:
+                    if show(c) not in map(show, t.needs): E(c, f'{t.name} has no condition {show(c)}')
+            if 'claim' in d.keys: expr(d.keys['claim'], names)
+            else: E(d, f'{nm} has no :claim')
+            if not seq(d.keys.get('proof'), '[') or not d.keys['proof']: E(d, f'{nm} has no :proof'); known[d.name] = d; continue
+            gaps_before = len(gaps)
+            own, used, steps, done, lets, stated = {show(c) for c in d.needs}, set(), set(), [], {}, list(d.needs)
+            def premise(x, scope, facts):
+                if isinstance(x, Str):
+                    n['sentences'] += 1
+                    if LIT.search(x): E(x, f'"{x}": a result that needs a source is quoted in sources and stated in translations; for a small general fact, state the fact without the name')
+                    hit = [w for w in re.findall(r"[^\s,.;:()]+", x) if w in scope and w not in ('a', 'A', 'I')]
+                    if hit: W(x, f'the sentence "{x}" contains the bound name {hit[0]}: if it means that object, make it a step')
+                elif sym(x):
+                    if str(x) in steps or quotation(x) or gone(x): return
+                    t = find(x); E(x, f'{x} is ' + ('not an earlier step' if not t else f'a {t.kind}: apply it to inputs' if t.kind in ('thm', 'counterexample') else f'a {t.kind}, not a premise'))
+                elif seq(x) and x and sym(x[0]) and (gone(x[0]) or (find(x[0]) and find(x[0]).kind in ('thm', 'counterexample'))): apply(x, find(x[0]), scope, facts)
+                elif seq(x) and x:
+                    expr(x, scope)
+                    for c in parts(x):
+                        if show(c) in facts: used.add(show(c))
+                        else: E(x, f'{show(c)} is not in :needs, nor the claim of a step in force')
+                else: E(x, f'{show(x)} is not a premise')
+            def apply(x, t, scope, facts):
+                if len(x) not in (2, 3) or not all(seq(y, '{') for y in x[1:]): return E(x, f'write ({x[0]} {{input ours …}} {{condition premise …}})')
+                env = {}
+                for a, v in pairs(x[1]):
+                    expr(v, scope); env[str(a)] = v
+                    if t and str(a) not in t.inputs: E(a, f'{t.name} has no input {show(a)}')
+                answers = {show(a): (a, v) for a, v in pairs(x[2])} if len(x) == 3 else {}
+                for a, v in answers.values():
+                    if seq(v, '[') and not v: E(a, f'{x[0]}: the answer to {show(a)} is empty')
+                    for q in v if seq(v, '[') else [v]: premise(q, scope, facts)
+                if not t: return
+                for a in t.inputs:
+                    if a not in env: E(x, f'{t.name}: the input {a} is missing')
+                if set(t.inputs) - set(env): return
+                for a in set(answers) - set(map(show, t.needs)): E(answers[a][0], f'{t.name} has no condition {a}')
+                for c in t.needs:
+                    try: s = show(put(c, env))
+                    except ValueError as e: E(x, f'{t.name}: {e}'); continue
+                    if show(c) in answers: n['answered'] += 1
+                    elif s in facts: n['matched'] += 1; used.add(s)
+                    else: E(x, f'{t.name}: nothing gives {s}')
+            for s in d.keys['proof']:
+                if not seq(s, '[') or not s: E(s, 'a step is a vector [name claim :by premise …]'); continue
+                n['steps'] += 1; last = key(s[0]) and s[0] == 'claim'
+                if not last and not sym(s[0]): E(s, 'a step begins with its name, or with :claim'); continue
+                if last != (s is d.keys['proof'][-1]): E(s, f'{nm}: the last step, and no other, is [:claim :by …]')
+                i, claim, fields = 1, None, []
+                if len(s) > 1 and not (key(s[1]) and s[1] in STEP): claim = s[1]; i = 2
+                for y in s[i:]:
+                    if key(y) and y in STEP: fields.append((str(y), []))
+                    elif fields: fields[-1][1].append(y)
+                    else: E(y, f'step {show(s[0])}: one claim, then its fields')
+                if len({a for a, _ in fields}) < len(fields): E(s, f'step {show(s[0])}: a field twice')
+                here, where, conds, by = None, [], [], []
+                for a, v in fields:
+                    if a == 'by': by = v; continue
+                    if len(v) != 1: E(s, f'step {show(s[0])}: :{a} has one value'); continue
+                    v = v[0]
+                    if a in ('let', 'choose'):
+                        if here is not None: E(v, f':{a} holds for the rest of the proof, and comes before :where')
+                        names = bind(v, names)
+                        if a == 'let': lets.update({str(b): put(c, lets) for b, c in pairs(v)})
+                    elif a == 'where': here = bind(v, names); where = [show(like(p, v)) for p in pairs(v)] if seq(v, '[') else []
+                    elif a == 'needs': conds = [c for y in v for c in parts(y)] if seq(v, '[') else E(v, ':needs is a vector') or []
+                    elif a == 'gap': gaps.append((rel, s.line, f'{nm}, step {show(s[0])}: {v}'))
+                here = names if here is None else here
+                for c in conds: expr(c, here)
+                if claim is not None: expr(claim, here)
+                elif not last: E(s, f'step {s[0]} claims nothing')
+                if last and claim is not None: E(s, 'the last step is [:claim :by …]: the claim is stated above')
+                mine = [show(c) for c in conds]; facts = own | set(mine)
+                for w, c, got in done:
+                    if set(w) <= set(where) and set(c) <= set(mine): facts |= set(got)
+                if not by and not any(a == 'gap' for a, _ in fields): E(s, f'step {show(s[0])} has no premise')
+                for x in by: premise(x, here, facts)
+                stated += conds
+                if claim is not None: done.append((where, mine, [show(c) for c in parts(claim)])); stated += parts(claim)
+                if not last:
+                    if str(s[0]) in steps | names or find(s[0]): E(s, f'{s[0]} already has a meaning here')
+                    steps.add(str(s[0]))
+                    if re.fullmatch(r"[^\W\d]['\d]*|step-?\d*", s[0]): W(s, f'step {s[0]}: name it for what it establishes')
+            have = {}
+            while stated:
+                c = stated.pop()
+                if binder(c) and c[0] == 'for-all': stated += parts(c[2])
+                try: have.setdefault(show(put(c, lets)), set()).add(show(c))
+                except ValueError: pass
+            for t, x in met:
+                for c in t.needs:
+                    try: s = show(put(put(c, dict(zip(map(str, t.args), x[1:]))), lets))
+                    except ValueError: continue
+                    if s in have: used |= have[s]
+                    else: W(x, f'{nm} uses {t.name}, and nowhere says {s}')
+            for c in d.needs if len(gaps) == gaps_before else []:
+                if show(c) not in used: E(c, f'{nm}: the condition {show(c)} is not used')
+            known[d.name] = d
+    path, seen = [], set()
+    def visit(m):
+        if m in path: errs.add((files[m][0], 1, 'files that require each other: ' + ' < '.join(path[path.index(m):] + [m]))); return
+        if m in seen or m not in files: return
+        path.append(m)
+        for _, t, _ in files[m][2]: visit(t)
+        path.pop(); seen.add(m)
+    for m in files: visit(m)
+    for w, v in use.items():
+        c = sorted({a for a, _, _ in v if a})
+        if len(c) > 1 and w != 'compose': warns.add((v[0][1], v[0][2], f':{w} has {" and ".join(map(str, c))} arguments in different places'))
+    same = defaultdict(set)
+    for w in use: same[re.sub(r'^is-|[-?_]', '', w.lower())].add(f':{w}')
+    for v in same.values():
+        if len(v) > 1: l = use[min(v)[1:]][0]; warns.add((l[1], l[2], 'one word or two? ' + ' '.join(sorted(v))))
+    for w, (f, l) in conv.items():
+        if w not in use and f not in foreign: warns.add((f, l, f':{w} has a convention and is not used'))
+    for m, (rel, decl, _) in files.items():
+        for d in decl.values():
+            if d.kind == 'quote' and rel not in foreign and (m, d.name) not in cited and len(files) > 1: warns.add((rel, d.line, f'quote {d.name} is not used'))
+    if not LIB and any(d.kind == 'quote' and d.args and not str(d.args[-1]).startswith(('Tag ', 'Lean ')) for f, decl, _ in files.values() if f not in foreign for d in decl.values()): warns.add(('', 0, 'the numbers of cited results were not looked up: that needs a folder of PDFs, see the first lines of check'))
+    return dict(errs=errs, warns=warns, gaps=gaps, files=files, checked=len(files) - len(foreign), n=n, words={w: len(v) for w, v in use.items()}, conventions=set(conv), missing=missing)
+
+def report(r, words=False):
+    for t, xs in (('error', r['errs']), ('warning', r['warns']), ('gap', r['gaps'])):
+        for f, l, s in sorted(xs): print(f'{f}:{l}: {t}: {s}' if f else f'{t}: {s}')
+    if words:
+        for w in sorted(r['words']): print(f'  :{w}  {r["words"][w]}' + ('  convention' if w in r['conventions'] else ''))
+    n = r['n']
+    return (f'{len(r["errs"])} error(s), {len(r["warns"])} warning(s), {len(r["gaps"])} gap(s) in {r["checked"]} files; {n["steps"]} proof steps; '
+            f'conditions of applied theorems: {n["matched"]} matched, {n["answered"]} answered; {n["sentences"]} sentences; {len(r["words"])} ordinary words')
+
+def main(*paths):
+    words = '--words' in paths; paths = [p for p in paths if p != '--words']
+    for p in paths:
+        if not pathlib.Path(p).is_file(): sys.exit(f'{p} is not a file')
+    r = examine([(pathlib.Path(p), str(p), False, None) for p in paths])
+    for m, ts in r['missing'].items():
+        for t in ts: r['warns'].add((r['files'][m][0], 1, f'{t}: not given, its uses are not checked'))
+    print(report(r, words)); return bool(r['errs'])
+if __name__ == '__main__':
+    if len(sys.argv) < 2: sys.exit(__doc__)
+    sys.exit(main(*sys.argv[1:]))

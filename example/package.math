@@ -1,0 +1,2 @@
+(defpackage pianola/finite-domains "0.2.0"
+  :language "0.10")

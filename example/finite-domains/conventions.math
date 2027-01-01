@@ -1,0 +1,4 @@
+(ns finite-domains.conventions)
+
+(conventions
+  {:domain? "a commutative ring with 1 ≠ 0 and without zero divisors"})

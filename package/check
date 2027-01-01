@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""package/check FOLDER [DEPENDENCY …]: check a package, given copies of the packages it depends on. It checks form, not mathematics.
+Errors are breaches of LANGUAGE.md or package/PACKAGE.md (exit 1); warnings are points of STYLE.md, or things it could not look up.
+The files themselves are checked by the program check in the folder above; PIANOLA_LIBRARY is explained there."""
+import re, sys, pathlib, hashlib
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sys.dont_write_bytecode = True
+_l = SourceFileLoader('language', str(pathlib.Path(__file__).resolve().parent.parent / 'check'))
+language = module_from_spec(spec_from_loader('language', _l)); _l.exec_module(language)
+NUMBER = r'\d+\.\d+\.\d+(-\w+)?'
+METHODS = ['Who did what', 'How the proof was found', 'Earlier work']
+REPORT = ['Conventions', 'Quotations', 'Translations', 'Proofs', 'History', 'Table']
+
+def headings(text, wanted):
+    """what is wrong with the parts of a document, and the parts"""
+    x = re.split(r'(?m)^## +(.*?) *$', text); heads = x[1::2]; body = dict(zip(heads, x[2::2])); wrong = []
+    for h in wanted:
+        if heads.count(h) != 1: wrong.append(f'needs one part "## {h}"')
+        elif not body[h].strip(): wrong.append(f'"## {h}" is empty')
+    found = [h for h in heads if h in wanted]
+    if sorted(found, key=wanted.index) != found: wrong.append('the order is: ' + ', '.join(wanted))
+    return wrong, body
+
+def documents(root, version, items):
+    """what is wrong with the documents of a published package: (file, line, text). items: (name, file) of all that the report judges"""
+    have = {}
+    for f in ('README.md', 'LICENSE', 'REPORT.md', 'METHODS.md'):
+        p = root / f; have[f] = p.read_text(encoding='utf-8') if p.is_file() else ''
+        if not have[f].strip(): yield f, 1, 'missing or empty, and the package is published'
+    if have['METHODS.md'].strip():
+        for w in headings(have['METHODS.md'], METHODS)[0]: yield 'METHODS.md', 1, w
+    if have['REPORT.md'].strip():
+        wrong, body = headings(have['REPORT.md'], REPORT)
+        for w in wrong: yield 'REPORT.md', 1, w
+        if not re.search(rf'(?m)^Version: {re.escape(version)} *$', have['REPORT.md']): yield 'REPORT.md', 1, f'needs a line "Version: {version}"'
+        rows = {}
+        for l in body.get('Table', '').splitlines():
+            c = [x.strip().strip('`') for x in l.strip().strip('|').split('|')]
+            if len(c) >= 3: rows[(c[0], c[1])] = c[2]
+        for i in items:
+            if i not in rows: yield 'REPORT.md', 1, f'no verdict on {i[0]} in {i[1]}'
+            elif rows[i] != 'correct': yield 'REPORT.md', 1, f'{i[0]} in {i[1]}: "{rows[i]}", and only what is correct is published'
+        for a, b in rows:
+            if (a, b) not in items and a not in ('name', '') and not set(a) <= set('-: '): yield 'REPORT.md', 1, f'a verdict on {a} in {b}, which does not exist'
+
+def package(folder):
+    p = pathlib.Path(folder) / 'package.math'
+    if not p.exists(): return None
+    x = (language.read(p.read_text(encoding='utf-8')) or [[]])[0]
+    if len(x) < 3 or x[0] != 'defpackage': return None
+    return dict(name=str(x[1]), version=str(x[2]), line=x.line, keys=x[3::2], **{str(a): b for a, b in language.pairs(x[3:])})
+
+def main(root, *deps):
+    root = pathlib.Path(root); errs, warns, wanted, have, pk = set(), set(), {}, set(), None
+    P = lambda s, n, t: s.add(('package.math', n, t))
+    paths = sorted(root.rglob('*.math'))
+    if not paths: sys.exit(f'no .math files in {root}')
+    try: pk = package(root)
+    except SyntaxError as e: P(errs, 1, str(e))
+    if not pk: P(errs, 1, 'missing, or not a form (defpackage name "version" …)')
+    else:
+        if not re.fullmatch(NUMBER, pk['version']): P(errs, pk['line'], f'version {pk["version"]}: write three numbers, 1.0.0')
+        if str(pk.get('language')) != language.VERSION: P(warns, pk['line'], f'written in language {pk.get("language")}, checked as {language.VERSION}')
+        for a in pk['keys']:
+            if not isinstance(a, language.Key) or a not in ('language', 'source', 'dependencies'): P(errs, getattr(a, 'line', 1), f'package.math has no key {a}: only :language, :source, :dependencies')
+            elif [str(b) for b in pk['keys']].count(str(a)) > 1: P(errs, a.line, f':{a} twice')
+        for d in pk.get('dependencies', []):
+            if not isinstance(d, language.Seq) or len(d) < 2 or not re.fullmatch(NUMBER, d[1]): P(errs, getattr(d, 'line', 1), 'a dependency is [name "1.0.0" "address"]')
+            else:
+                w = str(d[0]).split('/')[-1]
+                if w in wanted: P(errs, d.line, f'{wanted[w][0]} and {d[0]}: the files of both begin with {w}, so they cannot be used together')
+                else: wanted[w] = (str(d[0]), str(d[1]), d.line)
+    def file(p, base, foreign):
+        rel = str(p.relative_to(base)); return p, rel, foreign, rel[:-5].replace('/', '.')
+    todo = [file(p, root, False) for p in paths if p != root / 'package.math']
+    for q in deps:
+        o = package(q); w = next((k for k, v in wanted.items() if o and v[0] == o['name']), None)
+        if not w: sys.exit(f'{q} is not a dependency of this package')
+        if o['version'] != wanted[w][1]: P(errs, wanted[w][2], f'{o["name"]} {wanted[w][1]} is required, {q} has {o["version"]}')
+        have.add(w); todo += [file(p, q, True) for p in sorted(pathlib.Path(q).rglob('*.math')) if p.name != 'package.math']
+    for k, v in wanted.items():
+        if k not in have: P(warns, v[2], f'{v[0]} {v[1]}: no copy given, its uses are not checked')
+    top = lambda t: t.split('.')[0]
+    r = language.examine(todo, lambda t: top(t) in wanted and top(t) not in have)
+    foreign, files = {rel for _, rel, x, _ in todo if x}, r['files']
+    items = set()
+    for m, (f, decl, req) in files.items():
+        if f in foreign: continue
+        cache = m.endswith('.sources')
+        for d in decl.values():
+            if (d.kind in ('source', 'quote')) != cache: errs.add((f, d.line, f'{d.kind} {d.name}: sources and quotations, and only these, are in sources.math'))
+            if d.kind in ('def', 'property', 'thm', 'counterexample'): items.add((d.name, f.split('/')[-1]))
+        for x, t, o in req:
+            if t.endswith('.sources') and not m.endswith('.translations'): errs.add((f, x.line, f'only translations.math requires {t}'))
+            if t not in files: continue
+            if files[t][0] in foreign and top(t) not in wanted: errs.add((f, x.line, f'{t} is not in :dependencies'))
+            if t.endswith('.main') and files[t][0] not in foreign: errs.add((f, x.line, 'nothing in the package may require its main'))
+    if pk and re.fullmatch(NUMBER, pk['version']) and not pk['version'].startswith('0.'):
+        errs |= set(documents(root, pk['version'], items))
+        for f, l, t in r['gaps']: errs.add((f, l, f'a gap in a published package: {t}'))
+    r['errs'] |= errs; r['warns'] |= warns
+    h = hashlib.sha256(b''.join(str(p.relative_to(root)).encode() + p.read_bytes() for p in paths)).hexdigest()[:12]
+    print(f'{language.report(r)}; fingerprint {h}'); return bool(r['errs'])
+if __name__ == '__main__':
+    if len(sys.argv) < 2: sys.exit(__doc__)
+    sys.exit(main(*sys.argv[1:]))
