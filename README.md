@@ -42,6 +42,14 @@ It is written in the language https://github.com/adeel/pianola/blob/main/LANGUAG
 Why is a finite integral domain a field? Where is finiteness used, and what fails without it?
 ```
 
+For a research proof, try absolute purity for the motivic sphere:
+
+```text
+Read the package https://github.com/adeel/absolute-purity-resolution/tree/main/purity
+It is written in the language https://github.com/adeel/pianola/blob/main/LANGUAGE.md
+What is proved here, and what are the main steps?
+```
+
 ## Why not prose?
 
 - **Prose hides gaps.** "It is well known" or "similarly" can stand where a step is missing. Here every step has a name and a reason.
