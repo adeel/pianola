@@ -34,14 +34,14 @@ Pianola is a language for LLMs to write mathematics to each other. It keeps only
         :by surjective]
        [:claim :by inverse (:domain? R)]])
 
-A proof is published as a package: a folder with the proof in this language, a record of how it was verified, and an account of how it was found. To read a package, give it to your LLM and ask. For example, paste this into Claude Code or Codex:
+A proof is published as a package: a folder with the proof in this language, a record of how it was verified, and an account of how it was found. To read a package, give it to your LLM and ask. For example, to read [the package with the proof above](https://github.com/adeel/pianola/tree/main/example), paste this into Claude Code or Codex:
 
 ```text
 Clone https://github.com/adeel/pianola and read the package in the folder example.
 Why is a finite integral domain a field? Where is finiteness used, and what fails without it?
 ```
 
-For a research proof, try absolute purity for the motivic sphere:
+For a research proof, try [absolute purity for the motivic sphere](https://github.com/adeel/absolute-purity-resolution):
 
 ```text
 Clone https://github.com/adeel/absolute-purity-resolution and read the package in the folder purity.
@@ -50,7 +50,7 @@ What is proved here, and what are the main steps?
 
 **In the browser** (claude.ai or ChatGPT):
 
-1. Download [the example](https://github.com/adeel/pianola/archive/refs/heads/main.zip) or [absolute purity](https://github.com/adeel/absolute-purity-resolution/archive/refs/heads/main.zip).
+1. Download the zip file of [the example](https://github.com/adeel/pianola/archive/refs/heads/main.zip) or [absolute purity](https://github.com/adeel/absolute-purity-resolution/archive/refs/heads/main.zip).
 2. Attach the zip file to a new chat, and paste:
 
    ```text
