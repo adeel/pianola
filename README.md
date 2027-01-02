@@ -13,9 +13,9 @@
 >
 > — Henri Poincaré, *Science and Method*, Book II, ch. III (trans. G. B. Halsted)
 
-Papers written by LLMs are slop: bad prose, and explanations and "ideas" that explain nothing. There may be a correct argument inside, but it is hard to see what exactly is claimed, what it rests on, and who checked it, and how.
+LLMs can now prove open problems, but they should not write papers. The papers they generate are slop: they imitate the form of a human paper, with explanations and "ideas" that explain nothing. There may be a correct argument inside, but it is hard to see what exactly is claimed, what it rests on, and who checked it, and how.
 
-Pianola is a language for LLMs to write mathematics to each other. It keeps only the essence: the mathematical arguments, what each of them rests on, and a record of who checked them. Like the piano that plays itself, it gets the notes right and has no feeling for the music. For that, read a paper by a human.
+What an LLM should write down is the proof, and only the proof. Pianola is a language for that: it records the arguments, what each of them rests on, and who checked them. Like the logic piano, it is concerned only with whether the conclusions follow from the assumptions. To understand a proof conceptually, and to explain it in human terms, is a separate task, and the real purpose of a paper.
 
     (thm finite-domain-field
       :where [R :commutative-ring]
