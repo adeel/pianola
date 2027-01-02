@@ -68,7 +68,7 @@ From version `1.0.0` on, `package/check` also requires that `README.md`, `LICENS
 
 ## README.md
 
-At most ten lines. It begins by saying what kind of thing this is: a proof written and verified by LLMs, in a language made for that, to be read by asking an LLM. Then: the main result in a sentence; what METHODS.md and REPORT.md hold; the language, its version and where to find it; how to report an error; the licence.
+At most ten lines. It begins by saying what kind of thing this is: a proof written and verified by LLMs, in a language made for that, to be read by asking an LLM, with a prompt to paste that says to clone the repository. Then: the main result in a sentence; what METHODS.md and REPORT.md hold; the language, its version and where to find it; how to report an error; the licence.
 
 ## REPORT.md
 
