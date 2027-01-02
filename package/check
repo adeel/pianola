@@ -61,7 +61,12 @@ def main(root, *deps):
     if not pk: P(errs, 1, 'missing, or not a form (defpackage name "version" …)')
     else:
         if not re.fullmatch(NUMBER, pk['version']): P(errs, pk['line'], f'version {pk["version"]}: write three numbers, 1.0.0')
-        if str(pk.get('language')) != language.VERSION: P(warns, pk['line'], f'written in language {pk.get("language")}, checked as {language.VERSION}')
+        v = pk.get('language')
+        if isinstance(v, language.Seq):
+            if len(v) != 3 or str(v[0]) != 'pianola' or not str(v[2]).startswith('https://'): P(errs, getattr(v, 'line', pk['line']), 'the language is [pianola "0.11" "https://…"]')
+            v = v[1] if len(v) > 1 else None
+        else: P(warns, pk['line'], 'the language has no address: [pianola "0.11" "https://…"]')
+        if str(v) != language.VERSION: P(warns, pk['line'], f'written in language {v}, checked as {language.VERSION}')
         for a in pk['keys']:
             if not isinstance(a, language.Key) or a not in ('language', 'source', 'dependencies'): P(errs, getattr(a, 'line', 1), f'package.math has no key {a}: only :language, :source, :dependencies')
             elif [str(b) for b in pk['keys']].count(str(a)) > 1: P(errs, a.line, f':{a} twice')

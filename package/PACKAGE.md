@@ -17,9 +17,11 @@ Also LICENSE, for a public package. Nothing else lies in the folder: working not
 ## package.math
 
     (defpackage someone/finite-domains "1.0.0"
-      :language "0.11"
+      :language [pianola "0.11" "https://github.com/adeel/pianola/blob/v0.11/LANGUAGE.md"]
       :source "github.com/someone/finite-domains"
       :dependencies [[someone/finite-sets "1.2.0" "github.com/someone/finite-sets"]])
+
+`:language` gives the version and the address of its grammar, at a tag that does not move, so that whoever is given only the package can read it. Older packages give the version alone.
 
 There is no central repository, and no program fetches the dependencies: each one is listed with its address.
 

@@ -37,16 +37,14 @@ Pianola is a language for LLMs to write mathematics to each other. It keeps only
 A proof is published as a package: a folder with the proof in this language, a record of how it was verified, and an account of how it was found. To read a package, give it to your LLM and ask. For example, paste this:
 
 ```text
-Read the package https://github.com/adeel/pianola/tree/main/example
-It is written in the language https://github.com/adeel/pianola/blob/main/LANGUAGE.md
+Read https://github.com/adeel/pianola/tree/main/example
 Why is a finite integral domain a field? Where is finiteness used, and what fails without it?
 ```
 
 For a research proof, try absolute purity for the motivic sphere:
 
 ```text
-Read the package https://github.com/adeel/absolute-purity-resolution/tree/main/purity
-It is written in the language https://github.com/adeel/pianola/blob/main/LANGUAGE.md
+Read https://github.com/adeel/absolute-purity-resolution/tree/main/purity
 What is proved here, and what are the main steps?
 ```
 

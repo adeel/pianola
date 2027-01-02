@@ -1,2 +1,2 @@
 (defpackage pianola/finite-domains "0.2.0"
-  :language "0.11")
+  :language [pianola "0.11" "https://github.com/adeel/pianola/blob/v0.11/LANGUAGE.md"])
